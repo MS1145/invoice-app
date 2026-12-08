@@ -1,10 +1,15 @@
 # Invoice Maker
 
-A small web app for making proforma invoices: fill in the buyer and items, then print or save an A4 PDF.
+A small web app for making **proforma invoices** and **purchase orders**: fill in the details and items, then print or save an A4 PDF.
 It is plain HTML, CSS and JavaScript, with no build step and no server, so it can be hosted free on GitHub Pages.
 
 ## Features
 
+- **Purchase orders** in the style of the sample PO: your letterhead at the top, then Supplier / vendor, Buyer / ship to, the item table, amount in words, terms & conditions, the supplier's bank details (for L/C), numbered notes and your stamp.
+  - **Create purchase order** on any invoice copies its items into a new PO.
+  - Typing a supplier you have ordered from before fills in their address and bank details.
+  - PO numbers such as `IT-PO-20261208-001`: `{DATE}` in the prefix becomes the PO date, and numbering restarts each day.
+- Letterhead (logo, address, phones, email, GST number) printed on both documents; set it in **Settings → Company letterhead**.
 - An invoice layout based on the Excel proforma: company header, buyer, shipping details, item table (Make, Model, CC, YOM, Chassis No, Engine No, HS Code, Qty, Unit Price, Amount), terms, bank details, and the signature/stamp.
 - **Paste from Excel**: copy rows in Excel and paste them into any cell of the items grid.
 - Automatic numbering (e.g. IC04 → IC05), with a warning if a number is already used.

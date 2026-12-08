@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Invoices &amp; Purchase Orders</title>
+  <meta name="description" content="Create, save and print proforma invoices and purchase orders in your browser.">
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23552879'/%3E%3Cpath d='M10 7h8l5 5v13H10z' fill='none' stroke='white' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M13.5 16h6M13.5 20h4' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/app.css">
+  <link rel="stylesheet" href="css/invoice.css">
+</head>
+<body>
+<div class="app" id="app">
+  <header class="topbar">
+    <a class="brand" href="#/invoices">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M6 3h8l4 4v14H6z"/><path d="M9 12h6M9 16h4"/></svg>
+      </span>
+      <span class="brand-text"><span id="brand-name">Invoice Maker</span><span class="brand-sub">Invoices &amp; purchase orders</span></span>
+    </a>
+    <nav class="nav" aria-label="Main">
+      <a href="#/invoices" class="nav-link" data-nav="invoice">Invoices</a>
+      <a href="#/pos" class="nav-link" data-nav="po">Purchase orders</a>
+      <a href="#/settings" class="nav-link" data-nav="settings">Settings</a>
+    </nav>
+    <div class="topbar-right">
+      <span class="save-state" id="save-state" aria-live="polite"></span>
+      <button class="btn primary" type="button" data-act="new">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        <span class="new-label">New invoice</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="main">
+    <!-- ============ Lists (invoices / purchase orders) ============ -->
+    <section class="view" id="view-list" hidden>
+      <div class="page-head">
+        <div>
+          <h1 id="list-title">Invoices</h1>
+          <p class="muted" id="list-summary"></p>
+        </div>
+        <div class="page-actions">
+          <input type="search" id="list-search" class="search" placeholder="Search number, name, chassis no…" aria-label="Search">
+        </div>
+      </div>
+      <div class="card flush" id="list-card">
+        <div class="table-scroll">
+          <table class="list-table">
+            <thead>
+              <tr><th id="list-col-no">Invoice No</th><th>Date</th><th id="list-col-party">Messers</th><th class="r">Units</th><th class="r">Total</th><th class="r"><span class="sr-only">Actions</span></th></tr>
+            </thead>
+            <tbody id="list-body"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="empty" id="list-empty" hidden>
+        <div class="empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h4"/></svg>
+        </div>
+        <h2 id="list-empty-title">No invoices yet</h2>
+        <p class="muted" id="list-empty-text">Create your first one, or import a backup file to bring in your company details and past documents.</p>
+        <div class="row center">
+          <button class="btn primary" type="button" data-act="new"><span class="new-label">New invoice</span></button>
+          <label class="btn">Import backup<input type="file" accept="application/json,.json" class="import-input" hidden></label>
+        </div>
+      </div>
+      <p class="footnote" id="list-note" hidden>Everything is saved in this browser only. <a href="#/settings">Export a backup</a> from time to time.</p>
+    </section>
+
+    <!-- ============ Editor ============ -->
+    <section class="view" id="view-editor" hidden>
+      <div class="banner" id="setup-banner" hidden>
+        <div>
+          <strong>Add your company details first.</strong>
+          <span>The letterhead, bank details and stamp come from Settings.</span>
+        </div>
+        <div class="row">
+          <a class="btn" href="#/settings">Open settings</a>
+          <label class="btn">Import backup<input type="file" accept="application/json,.json" class="import-input" hidden></label>
+        </div>
+      </div>
+
+      <div class="page-head">
+        <div>
+          <a class="back-link" id="back-link" href="#/invoices">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+            <span id="back-label">All invoices</span>
+          </a>
+          <div class="eyebrow" id="ed-kind">Proforma invoice</div>
+          <h1 id="ed-number">New invoice</h1>
+          <p class="muted" id="ed-meta"></p>
+        </div>
+        <div class="page-actions">
+          <button class="btn ghost" type="button" data-act="make-po" data-for="invoice">Create purchase order</button>
+          <button class="btn ghost" type="button" data-act="duplicate">Duplicate</button>
+          <button class="btn ghost danger-text" type="button" data-act="delete">Delete</button>
+          <button class="btn" type="button" data-act="preview">Preview</button>
+          <button class="btn primary" type="button" data-act="print">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 9V3h10v6M7 17H4v-7h16v7h-3M7 14h10v7H7z"/></svg>
+            <span>Print / Save PDF</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- invoice details -->
+      <div class="card" data-for="invoice">
+        <div class="card-head"><h2>Invoice details</h2></div>
+        <div class="form-grid">
+          <label class="field g-buyer"><span>Messers (buyer)</span><input data-field="buyerName" list="parties" autocomplete="off" spellcheck="false"></label>
+          <label class="field g-number"><span>P/Invoice No</span><input data-field="number" autocomplete="off" spellcheck="false"><small class="field-warn number-warn" hidden>Another invoice already uses this number.</small></label>
+          <label class="field g-date"><span>Date</span><input type="date" data-field="date"></label>
+          <label class="field g-address"><span>Buyer address</span><textarea data-field="buyerAddress" rows="4" placeholder="One line per row" spellcheck="false"></textarea></label>
+          <label class="field g-half"><span>Invoice of</span><input data-field="invoiceOf"></label>
+          <label class="field g-half"><span>Shipped from</span><input data-field="shippedFrom"></label>
+          <label class="field g-half"><span>Payment term</span><input data-field="paymentTerm"></label>
+          <label class="field g-half"><span>Description</span><input data-field="description"></label>
+        </div>
+      </div>
+
+      <!-- purchase order details -->
+      <div class="card" data-for="po">
+        <div class="card-head"><h2>Order details</h2></div>
+        <div class="form-grid">
+          <label class="field g-third"><span>PO Number</span><input data-field="number" autocomplete="off" spellcheck="false"><small class="field-warn number-warn" hidden>Another purchase order already uses this number.</small></label>
+          <label class="field g-third"><span>PO Date</span><input type="date" data-field="date"></label>
+          <label class="field g-third"><span>Supplier's proforma invoice ref.</span><input data-field="piRef" placeholder="e.g. PI-123 dated 7th Dec 2026" spellcheck="false"></label>
+        </div>
+      </div>
+      <div class="two-cards" data-for="po">
+        <div class="card">
+          <div class="card-head"><h2>Supplier / vendor</h2></div>
+          <label class="field"><span>Name</span><input data-field="supplierName" list="parties" autocomplete="off" spellcheck="false"></label>
+          <label class="field"><span>Address</span><textarea data-field="supplierAddress" rows="3" placeholder="One line per row" spellcheck="false"></textarea></label>
+          <label class="field"><span>Phone / email</span><textarea data-field="supplierContact" rows="2" placeholder="Tel: …" spellcheck="false"></textarea></label>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Buyer / ship to</h2></div>
+          <label class="field"><span>Name</span><input data-field="shipToName" list="parties" autocomplete="off" spellcheck="false"></label>
+          <label class="field"><span>Address</span><textarea data-field="shipToAddress" rows="3" placeholder="One line per row" spellcheck="false"></textarea></label>
+          <label class="field"><span>Phone / email / port of discharge</span><textarea data-field="shipToContact" rows="2" spellcheck="false"></textarea></label>
+        </div>
+      </div>
+      <datalist id="parties"></datalist>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Items</h2>
+            <p class="hint">Copy rows in Excel and paste into any cell. <kbd>Enter</kbd> or <kbd>↓</kbd> moves down a row.</p>
+          </div>
+          <div class="card-tools"><span class="pill" id="items-count"></span></div>
+        </div>
+        <div class="grid-scroll">
+          <table class="items-grid">
+            <thead>
+              <tr>
+                <th class="col-no">#</th><th>Make</th><th>Model</th><th>CC</th><th>YOM</th><th>Chassis No</th><th>Engine No</th><th>HS Code</th>
+                <th class="c">Qty</th><th class="r">Unit price (<span class="cur-label"></span>)</th><th class="r">Amount (<span class="cur-label"></span>)</th><th><span class="sr-only">Row actions</span></th>
+              </tr>
+            </thead>
+            <tbody id="items-body"></tbody>
+            <tfoot>
+              <tr><td colspan="8" class="foot-label">Total</td><td class="c" id="tot-qty">0</td><td></td><td class="r" id="tot-amount">0.00</td><td></td></tr>
+            </tfoot>
+          </table>
+        </div>
+        <div class="card-foot">
+          <button class="btn ghost" type="button" data-act="add-row">+ Add row</button>
+          <button class="btn ghost" type="button" data-act="clear-empty">Remove empty rows</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 id="terms-title">Shipping &amp; payment terms</h2>
+            <p class="hint">Printed under the item table. New documents start with the defaults from Settings.</p>
+          </div>
+          <div class="card-tools"><button class="btn ghost" type="button" data-act="reset-terms">Reset to defaults</button></div>
+        </div>
+        <div class="kv-list" id="terms-list"></div>
+        <button class="btn ghost" type="button" data-act="add-term">+ Add line</button>
+      </div>
+
+      <div class="two-cards" data-for="po">
+        <div class="card">
+          <div class="card-head">
+            <div><h2>Supplier's bank details</h2><p class="hint">For the letter of credit. Filled in from your last order to the same supplier.</p></div>
+          </div>
+          <div class="kv-list" id="po-bank-list"></div>
+          <button class="btn ghost" type="button" data-act="add-po-bank">+ Add line</button>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div><h2>Notes</h2><p class="hint">One note per line; they are numbered when printed. <code>{PO}</code> and <code>{PI}</code> insert the PO number and the supplier's proforma ref.</p></div>
+          </div>
+          <label class="field"><span class="sr-only">Notes</span><textarea data-field="notes" rows="6"></textarea></label>
+        </div>
+      </div>
+      <p class="footnote">The letterhead, your bank details and the signature come from <a href="#/settings">Settings</a>.</p>
+    </section>
+
+    <!-- ============ Preview ============ -->
+    <section class="view view-preview" id="view-preview" hidden>
+      <div class="preview-bar">
+        <a class="btn ghost" id="preview-back" href="#/invoices">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          Back to edit
+        </a>
+        <div class="preview-title" id="preview-title"></div>
+        <button class="btn primary" type="button" data-act="print">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 9V3h10v6M7 17H4v-7h16v7h-3M7 14h10v7H7z"/></svg>
+          <span>Print / Save PDF</span>
+        </button>
+      </div>
+      <div class="preview-stage" id="preview-stage">
+        <div class="preview-frame" id="preview-frame"><div class="paper" id="preview-paper"></div></div>
+      </div>
+      <p class="hint center">In the print dialog choose <strong>Save as PDF</strong>, paper size <strong>A4</strong>, and turn off <strong>Headers and footers</strong>.</p>
+    </section>
+
+    <!-- ============ Settings ============ -->
+    <section class="view" id="view-settings" hidden>
+      <div class="page-head">
+        <div>
+          <h1>Settings</h1>
+          <p class="muted">Changes save automatically, in this browser only.</p>
+        </div>
+      </div>
+      <div class="settings-grid">
+        <div class="card">
+          <div class="card-head"><div><h2>Company letterhead</h2><p class="hint">Printed at the top of every invoice and purchase order.</p></div></div>
+          <label class="field"><span>Company name</span><input data-setting="company.name"></label>
+          <label class="field"><span>Address</span><textarea rows="2" data-setting="company.address" placeholder="One line per row"></textarea></label>
+          <div class="pair">
+            <label class="field"><span>Phone</span><input data-setting="company.phone"></label>
+            <label class="field"><span>Email</span><input type="email" data-setting="company.email"></label>
+          </div>
+          <label class="field"><span>GST number</span><input data-setting="company.gst" spellcheck="false"></label>
+          <div class="field">
+            <span>Logo</span>
+            <div class="logo-preview" id="logo-preview"></div>
+            <div class="row">
+              <label class="btn">Upload logo<input type="file" id="logo-file" accept="image/*" hidden></label>
+              <button class="btn ghost danger-text" type="button" data-act="logo-remove">Remove</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Numbering &amp; currency</h2></div>
+          <label class="field"><span>Invoice title</span><input data-setting="doc.title"></label>
+          <div class="pair">
+            <label class="field"><span>Invoice prefix</span><input data-setting="doc.prefix" spellcheck="false"></label>
+            <label class="field"><span>Digits</span><input type="number" min="1" max="8" data-setting="doc.digits" data-type="int"></label>
+            <label class="field"><span>Start at</span><input type="number" min="1" data-setting="doc.start" data-type="int"></label>
+          </div>
+          <label class="field"><span>Purchase order title</span><input data-setting="po.title"></label>
+          <div class="pair">
+            <label class="field"><span>PO prefix</span><input data-setting="po.prefix" spellcheck="false"></label>
+            <label class="field"><span>Digits</span><input type="number" min="1" max="8" data-setting="po.digits" data-type="int"></label>
+            <label class="field"><span>Start at</span><input type="number" min="1" data-setting="po.start" data-type="int"></label>
+          </div>
+          <p class="hint">In a prefix, <code>{DATE}</code> becomes the document date (20261208); numbering then restarts each day.</p>
+          <div class="pair">
+            <label class="field"><span>Currency symbol</span><input data-setting="doc.currencySymbol"></label>
+            <label class="field"><span>Currency label</span><input data-setting="doc.currencyLabel"></label>
+            <label class="field"><span>Currency name</span><input data-setting="doc.currencyName"></label>
+          </div>
+          <p class="hint">Next invoice: <strong id="next-invoice"></strong> · Next purchase order: <strong id="next-po"></strong></p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>Your bank details</h2><p class="hint">Printed on your proforma invoices.</p></div>
+          </div>
+          <div class="kv-list" id="bank-list"></div>
+          <button class="btn ghost" type="button" data-act="add-bank">+ Add line</button>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Signature &amp; stamp</h2></div>
+          <div class="pair">
+            <label class="field"><span>Heading on invoices</span><input data-setting="signature.title"></label>
+            <label class="field"><span>Line on purchase orders</span><input data-setting="po.signTitle"></label>
+          </div>
+          <div class="sig-preview" id="sig-preview"></div>
+          <label class="check"><input type="checkbox" id="sig-clean" checked> Remove the paper background (best for a photo of a stamp)</label>
+          <div class="row">
+            <label class="btn">Upload image<input type="file" id="sig-file" accept="image/*" hidden></label>
+            <button class="btn ghost danger-text" type="button" data-act="sig-remove">Remove</button>
+          </div>
+        </div>
+
+        <div class="card span-2">
+          <div class="card-head">
+            <div><h2>Defaults for new invoices</h2><p class="hint">Write <code>{MONTH}</code> to insert the month of the document: “on/about {MONTH}” becomes “on/about DEC 2026”.</p></div>
+          </div>
+          <div class="form-grid two">
+            <label class="field"><span>Invoice of</span><input data-setting="defaults.invoiceOf"></label>
+            <label class="field"><span>Shipped from</span><input data-setting="defaults.shippedFrom"></label>
+            <label class="field"><span>Payment term</span><input data-setting="defaults.paymentTerm"></label>
+            <label class="field"><span>Description</span><input data-setting="defaults.description"></label>
+            <label class="field"><span>HS code for new rows</span><input data-setting="defaults.hs" spellcheck="false"></label>
+          </div>
+          <h3 class="sub-head">Terms</h3>
+          <div class="kv-list" id="default-terms"></div>
+          <button class="btn ghost" type="button" data-act="add-default-term">+ Add line</button>
+        </div>
+
+        <div class="card span-2">
+          <div class="card-head">
+            <div><h2>Defaults for new purchase orders</h2><p class="hint">“Buyer / ship to” starts as your own company. <code>{MONTH}</code> works here too.</p></div>
+          </div>
+          <h3 class="sub-head">Terms &amp; conditions</h3>
+          <div class="kv-list" id="po-default-terms"></div>
+          <button class="btn ghost" type="button" data-act="add-po-default-term">+ Add line</button>
+          <h3 class="sub-head">Notes</h3>
+          <label class="field"><span class="sr-only">Default notes</span><textarea rows="4" data-setting="po.notes"></textarea></label>
+        </div>
+
+        <div class="card span-2">
+          <div class="card-head"><h2>Backup</h2></div>
+          <p class="muted">Invoices, purchase orders and settings are stored in this browser only; nothing is uploaded. Export a backup file regularly, and import it to move to another computer or browser.</p>
+          <div class="row">
+            <button class="btn primary" type="button" data-act="export">Export backup</button>
+            <label class="btn">Import backup<input type="file" accept="application/json,.json" class="import-input" hidden></label>
+            <span class="spacer"></span>
+            <button class="btn ghost danger-text" type="button" data-act="erase">Erase all data</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="site-credit">
+    Built by <a href="https://oxycodeglobal.com/" target="_blank" rel="noopener">OxyCode</a>
+  </footer>
+</div>
+
+<div id="print-host"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<dialog class="dialog" id="dlg">
+  <form method="dialog">
+    <h3 id="dlg-title"></h3>
+    <p id="dlg-body" class="muted"></p>
+    <div class="dialog-actions">
+      <button class="btn" value="cancel">Cancel</button>
+      <button class="btn danger" value="ok" id="dlg-ok">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<noscript><p style="padding:24px">This app needs JavaScript turned on.</p></noscript>
+
+<script src="js/util.js"></script>
+<script src="js/doc-common.js"></script>
+<script src="js/invoice-doc.js"></script>
+<script src="js/po-doc.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -3,29 +3,15 @@
   'use strict';
 
   const IA = global.IA;
-  const { esc, docDate, fmtMoney, fmtQty, lines, parseNum } = IA.util;
+  const { esc, docDate, fmtQty, lines, parseNum } = IA.util;
   const { filledItems, itemAmount, totals } = IA.calc;
 
-  const money = (sym, n) =>
-    `<span class="acc"><span class="acc-sym">${esc(sym)}</span><span class="acc-num">${fmtMoney(n)}</span></span>`;
-
-  const withColon = (label) => {
-    const l = String(label || '').trim();
-    return l && !/:\s*$/.test(l) ? l + ':' : l;
-  };
-
-  function kvRows(list) {
-    return (list || [])
-      .filter((r) => String(r.label || '').trim() || String(r.value || '').trim())
-      .map((r) => `<span class="inv-k">${esc(withColon(r.label))}</span><span class="inv-v">${esc(r.value)}</span>`)
-      .join('');
-  }
+  const { money, kvRows, letterhead } = IA.doc;
 
   const field = (label, html) =>
     `<div class="inv-field"><div class="inv-label">${esc(label)} :</div><div class="inv-val">${html}</div></div>`;
 
   IA.renderInvoiceDoc = function (inv, s) {
-    const c = s.company;
     const d = s.doc;
     const sig = s.signature;
     const sym = d.currencySymbol;
@@ -57,11 +43,7 @@
     const kvBank = kvRows(s.bank);
 
     return `<article class="inv">
-  <header class="inv-head">
-    <h1 class="inv-company">${esc(c.name)}</h1>
-    ${lines(c.address).map((l) => `<p class="inv-line">${esc(l)}</p>`).join('')}
-    ${lines(c.contact).map((l) => `<p class="inv-line">${esc(l)}</p>`).join('')}
-  </header>
+  ${letterhead(s)}
   <h2 class="inv-title">${esc(d.title)}</h2>
   <section class="inv-top">
     <div class="inv-fields">

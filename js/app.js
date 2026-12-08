@@ -1,17 +1,28 @@
-/* Invoice Maker: state, storage, routing and views. */
+/* Invoices & purchase orders: state, storage, routing and views. */
 (function () {
   'use strict';
 
-  const { $, $$, esc, pad, uid, todayISO, shortDate, monthYear, parseNum, cleanNum, fmtMoney, fmtQty, lines, debounce } = IA.util;
+  const { $, $$, esc, pad, uid, todayISO, shortDate, monthYear, docDate, cleanNum, fmtMoney, fmtQty, lines, debounce } = IA.util;
   const { totals, itemAmount, isBlankItem } = IA.calc;
 
   const KEY_SETTINGS = 'invoice-maker:settings';
-  const KEY_INV = 'invoice-maker:inv:';
+  const KEY_DOC = 'invoice-maker:inv:'; // every invoice and purchase order is stored under its own key
   const COLS = ['make', 'model', 'cc', 'yom', 'chassis', 'engine', 'hs', 'qty', 'price'];
   const COL_LABEL = { make: 'Make', model: 'Model', cc: 'CC', yom: 'YOM', chassis: 'Chassis no', engine: 'Engine no', hs: 'HS code', qty: 'Qty', price: 'Unit price' };
   const DEFAULT_TERMS = ['Terms of Delivery', 'Transport Volume', 'Terms of Payment', 'Ocean Freight', 'Country of Origin', 'Partial Shipment', 'Transhipment'];
+  const DEFAULT_PO_TERMS = ['Goods', 'Shipped from', 'Terms of Delivery', 'Transport Volume', 'Terms of Payment', 'Ocean Freight', 'Country of Origin', 'Partial Shipment', 'Transhipment'];
   const DEFAULT_BANK = ['Bank Name', 'Swift Code', 'Branch Name', 'Address', 'Account Name', 'Account No'];
+  const DEFAULT_PO_NOTES = [
+    'Please quote the PO number on the commercial invoice, packing list, bill of lading and all shipping documents.',
+    'Chassis and engine numbers of the goods supplied must match those listed above exactly.',
+    'Prices and terms are as per Supplier Proforma Invoice No. {PI}.',
+  ].join('\n');
   const BASE_TITLE = document.title;
+
+  const KIND = {
+    invoice: { name: 'invoice', title: 'Proforma invoice', list: 'Invoices', all: 'All invoices', route: 'invoices', party: 'Messers', no: 'Invoice No', pdf: 'Proforma Invoice' },
+    po: { name: 'purchase order', title: 'Purchase order', list: 'Purchase orders', all: 'All purchase orders', route: 'pos', party: 'Supplier', no: 'PO Number', pdf: 'Purchase Order' },
+  };
 
   const ICON = {
     copy: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h9"/></svg>',
@@ -22,18 +33,21 @@
 
   /* ================= data ================= */
 
+  const str = (v) => (v == null ? '' : String(v));
+  const kvList = (list) => (Array.isArray(list) ? list.map((r) => ({ label: str(r && r.label), value: str(r && r.value) })) : null);
+  const blankKv = (labels) => labels.map((label) => ({ label, value: '' }));
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+
   function defaultSettings() {
     return {
-      company: { name: '', address: '', contact: '' },
-      doc: { title: 'PROFORMA INVOICE', prefix: 'INV', digits: 2, start: 1, currencySymbol: '$', currencyLabel: 'US$' },
-      defaults: { invoiceOf: '', shippedFrom: '', paymentTerm: '', description: '', hs: '', terms: DEFAULT_TERMS.map((label) => ({ label, value: '' })) },
-      bank: DEFAULT_BANK.map((label) => ({ label, value: '' })),
+      company: { name: '', address: '', phone: '', email: '', gst: '', logo: '' },
+      doc: { title: 'PROFORMA INVOICE', prefix: 'INV', digits: 2, start: 1, currencySymbol: '$', currencyLabel: 'US$', currencyName: 'US Dollars' },
+      po: { title: 'PURCHASE ORDER', prefix: 'PO-{DATE}-', digits: 3, start: 1, signTitle: 'Authorised Signatory', terms: blankKv(DEFAULT_PO_TERMS), notes: DEFAULT_PO_NOTES },
+      defaults: { invoiceOf: '', shippedFrom: '', paymentTerm: '', description: '', hs: '', terms: blankKv(DEFAULT_TERMS) },
+      bank: blankKv(DEFAULT_BANK),
       signature: { title: 'SIGNATORY COMPANY', image: '' },
     };
   }
-
-  const str = (v) => (v == null ? '' : String(v));
-  const kvList = (list) => (Array.isArray(list) ? list.map((r) => ({ label: str(r && r.label), value: str(r && r.value) })) : null);
 
   function blankItem(hs) {
     return { make: '', model: '', cc: '', yom: '', chassis: '', engine: '', hs: str(hs), qty: '1', price: '' };
@@ -45,54 +59,62 @@
     const out = {
       company: Object.assign(base.company, s.company),
       doc: Object.assign(base.doc, s.doc),
+      po: Object.assign(base.po, s.po),
       defaults: Object.assign(base.defaults, s.defaults),
       bank: kvList(s.bank) || base.bank,
       signature: Object.assign(base.signature, s.signature),
     };
+    // older backups kept the phone line as "contact"
+    if (!out.company.phone && out.company.contact) out.company.phone = str(out.company.contact).replace(/^\s*TEL\s*:\s*/i, '').trim();
+    delete out.company.contact;
     out.defaults.terms = kvList(out.defaults.terms) || base.defaults.terms;
+    out.po.terms = kvList(out.po.terms) || base.po.terms;
     return out;
   }
 
-  function normalizeInvoice(inv) {
-    inv = inv && typeof inv === 'object' ? inv : {};
+  const TEXT_FIELDS = ['number', 'buyerName', 'buyerAddress', 'invoiceOf', 'shippedFrom', 'paymentTerm', 'description',
+    'piRef', 'supplierName', 'supplierAddress', 'supplierContact', 'shipToName', 'shipToAddress', 'shipToContact', 'notes'];
+
+  function normalizeRecord(r) {
+    r = r && typeof r === 'object' ? r : {};
     const now = Date.now();
-    const out = {
-      id: str(inv.id) || uid(),
-      number: str(inv.number), date: str(inv.date) || todayISO(),
-      buyerName: str(inv.buyerName), buyerAddress: str(inv.buyerAddress),
-      invoiceOf: str(inv.invoiceOf), shippedFrom: str(inv.shippedFrom),
-      paymentTerm: str(inv.paymentTerm), description: str(inv.description),
-      items: (Array.isArray(inv.items) ? inv.items : []).map((it) => {
-        const row = blankItem('');
-        COLS.forEach((c) => { if (it && it[c] != null) row[c] = str(it[c]); });
-        return row;
-      }),
-      terms: kvList(inv.terms) || [],
-      createdAt: +inv.createdAt || now,
-      updatedAt: +inv.updatedAt || now,
-    };
+    const out = { id: str(r.id) || uid(), type: r.type === 'po' ? 'po' : 'invoice', date: str(r.date) || todayISO() };
+    TEXT_FIELDS.forEach((f) => { out[f] = str(r[f]); });
+    out.items = (Array.isArray(r.items) ? r.items : []).map((it) => {
+      const row = blankItem('');
+      COLS.forEach((c) => { if (it && it[c] != null) row[c] = str(it[c]); });
+      return row;
+    });
     if (!out.items.length) out.items.push(blankItem(''));
+    out.terms = kvList(r.terms) || [];
+    out.bank = kvList(r.bank) || [];
+    out.createdAt = +r.createdAt || now;
+    out.updatedAt = +r.updatedAt || now;
     return out;
   }
 
   function load() {
     let settings = null;
-    const invoices = [];
+    const records = [];
     try { settings = JSON.parse(localStorage.getItem(KEY_SETTINGS) || 'null'); } catch (e) { /* ignore */ }
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && k.indexOf(KEY_INV) === 0) {
-        try { invoices.push(normalizeInvoice(JSON.parse(localStorage.getItem(k)))); } catch (e) { /* skip broken entry */ }
+      if (k && k.indexOf(KEY_DOC) === 0) {
+        try { records.push(normalizeRecord(JSON.parse(localStorage.getItem(k)))); } catch (e) { /* skip broken entry */ }
       }
     }
-    return { settings: normalizeSettings(settings), invoices };
+    return { settings: normalizeSettings(settings), records };
   }
 
   let db = load();
-  let current = null; // the invoice open in the editor/preview
+  let current = null; // the document open in the editor/preview
   let isDraft = false; // true until the first edit saves it
   let view = '';
-  let customers = new Map();
+  let section = 'invoice'; // which list the user is working in
+  let parties = new Map();
+
+  const ofType = (type) => db.records.filter((r) => r.type === type);
+  const partyName = (r) => (r.type === 'po' ? r.supplierName : r.buyerName);
 
   /* ================= saving ================= */
 
@@ -102,22 +124,22 @@
     try {
       if (pending.settings) localStorage.setItem(KEY_SETTINGS, JSON.stringify(db.settings));
       pending.ids.forEach((id) => {
-        const inv = db.invoices.find((i) => i.id === id);
-        if (inv) localStorage.setItem(KEY_INV + id, JSON.stringify(inv));
+        const rec = db.records.find((r) => r.id === id);
+        if (rec) localStorage.setItem(KEY_DOC + id, JSON.stringify(rec));
       });
-      pending.removed.forEach((id) => localStorage.removeItem(KEY_INV + id));
+      pending.removed.forEach((id) => localStorage.removeItem(KEY_DOC + id));
       pending.settings = false;
       pending.ids.clear();
       pending.removed.clear();
       setSaveState('saved');
     } catch (e) {
       setSaveState('error');
-      toast('Could not save: the browser storage is full. Use a smaller signature image or export a backup and remove old invoices.', 'error');
+      toast('Could not save: the browser storage is full. Use smaller logo/stamp images, or export a backup and remove old documents.', 'error');
     }
   }
   const scheduleFlush = debounce(flush, 300);
 
-  function markInvoice(id) { pending.removed.delete(id); pending.ids.add(id); setSaveState('saving'); scheduleFlush(); }
+  function markRecord(id) { pending.removed.delete(id); pending.ids.add(id); setSaveState('saving'); scheduleFlush(); }
   function markRemoved(id) { pending.ids.delete(id); pending.removed.add(id); setSaveState('saving'); scheduleFlush(); }
   function markSettings() { pending.settings = true; setSaveState('saving'); scheduleFlush(); }
 
@@ -130,16 +152,16 @@
   window.addEventListener('pagehide', () => scheduleFlush.flush());
   document.addEventListener('visibilitychange', () => { if (document.hidden) scheduleFlush.flush(); });
 
-  // Keep several open tabs in step (each invoice is stored under its own key).
+  // Keep several open tabs in step.
   window.addEventListener('storage', (e) => {
     if (!e.key) return;
     if (e.key === KEY_SETTINGS) {
       db.settings = load().settings;
-    } else if (e.key.indexOf(KEY_INV) === 0) {
-      const id = e.key.slice(KEY_INV.length);
+    } else if (e.key.indexOf(KEY_DOC) === 0) {
+      const id = e.key.slice(KEY_DOC.length);
       if (current && current.id === id) return; // keep what is being edited here
-      db.invoices = db.invoices.filter((i) => i.id !== id);
-      if (e.newValue) { try { db.invoices.push(normalizeInvoice(JSON.parse(e.newValue))); } catch (err) { /* ignore */ } }
+      db.records = db.records.filter((r) => r.id !== id);
+      if (e.newValue) { try { db.records.push(normalizeRecord(JSON.parse(e.newValue))); } catch (err) { /* ignore */ } }
     } else return;
     if (view === 'list') renderList();
     updateBrand();
@@ -149,28 +171,45 @@
 
   const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-  function nextNumber() {
-    const d = db.settings.doc;
-    const prefix = str(d.prefix);
+  function nextNumber(type, date) {
+    const cfg = type === 'po' ? db.settings.po : db.settings.doc;
+    const prefix = str(cfg.prefix).replace(/\{DATE\}/gi, str(date || todayISO()).replace(/-/g, ''));
     const re = new RegExp('^' + escapeRe(prefix) + '(\\d+)$', 'i');
-    let max = (parseInt(d.start, 10) || 1) - 1;
-    db.invoices.forEach((inv) => {
-      const m = re.exec(inv.number.trim());
+    let max = (parseInt(cfg.start, 10) || 1) - 1;
+    ofType(type).forEach((r) => {
+      const m = re.exec(r.number.trim());
       if (m) max = Math.max(max, parseInt(m[1], 10));
     });
-    return prefix + pad(max + 1, Math.min(8, Math.max(1, parseInt(d.digits, 10) || 1)));
+    return prefix + pad(max + 1, Math.min(8, Math.max(1, parseInt(cfg.digits, 10) || 1)));
   }
 
-  function newInvoice() {
-    const d = db.settings.defaults;
+  /** "Tel: …" and "Email: …" on separate lines, for the buyer / ship-to block */
+  const companyContact = (c) => [c.phone ? 'Tel: ' + c.phone : '', c.email ? 'Email: ' + c.email : ''].filter(Boolean).join(String.fromCharCode(10));
+
+  const fillTokens = (v, date) => str(v).replace(/\{MONTH\}/gi, monthYear(date));
+
+  function newRecord(type) {
+    const s = db.settings;
     const date = todayISO();
-    const fill = (v) => str(v).replace(/\{MONTH\}/gi, monthYear(date));
-    return normalizeInvoice({
-      id: uid(), number: nextNumber(), date,
-      invoiceOf: fill(d.invoiceOf), shippedFrom: fill(d.shippedFrom),
-      paymentTerm: fill(d.paymentTerm), description: fill(d.description),
+    if (type === 'po') {
+      const c = s.company;
+      return normalizeRecord({
+        id: uid(), type: 'po', number: nextNumber('po', date), date,
+        shipToName: c.name, shipToAddress: c.address,
+        shipToContact: companyContact(c),
+        items: [blankItem(s.defaults.hs)],
+        terms: s.po.terms.map((t) => ({ label: t.label, value: fillTokens(t.value, date) })),
+        bank: blankKv(DEFAULT_BANK),
+        notes: s.po.notes,
+      });
+    }
+    const d = s.defaults;
+    return normalizeRecord({
+      id: uid(), type: 'invoice', number: nextNumber('invoice', date), date,
+      invoiceOf: fillTokens(d.invoiceOf, date), shippedFrom: fillTokens(d.shippedFrom, date),
+      paymentTerm: fillTokens(d.paymentTerm, date), description: fillTokens(d.description, date),
       items: [blankItem(d.hs)],
-      terms: d.terms.map((t) => ({ label: t.label, value: fill(t.value) })),
+      terms: d.terms.map((t) => ({ label: t.label, value: fillTokens(t.value, date) })),
     });
   }
 
@@ -184,31 +223,34 @@
 
   function route() {
     const [name, id] = location.hash.replace(/^#\/?/, '').split('/');
-    if (name === 'invoice' || name === 'preview') {
+    if (name === 'invoice' || name === 'po' || name === 'preview') {
       if (id === 'new') {
-        if (!current || !isDraft) { current = newInvoice(); isDraft = true; }
+        const type = name === 'preview' ? (current && current.type) || 'invoice' : name;
+        if (!current || !isDraft || current.type !== type) { current = newRecord(type); isDraft = true; }
       } else {
-        const inv = db.invoices.find((i) => i.id === id);
-        if (!inv) { history.replaceState(null, '', '#/invoices'); return route(); }
-        if (current !== inv) { current = inv; isDraft = false; }
+        const rec = db.records.find((r) => r.id === id);
+        if (!rec) { history.replaceState(null, '', '#/' + KIND[section].route); return route(); }
+        if (current !== rec) { current = rec; isDraft = false; }
       }
-      return name === 'invoice' ? showEditor() : showPreview();
+      section = current.type;
+      return name === 'preview' ? showPreview() : showEditor();
     }
     if (name === 'settings') return showSettings();
-    if (name === 'invoices') return showList();
-    history.replaceState(null, '', db.invoices.length ? '#/invoices' : '#/invoice/new');
+    if (name === 'invoices' || name === 'pos') { section = name === 'pos' ? 'po' : 'invoice'; return showList(); }
+    history.replaceState(null, '', db.records.length ? '#/invoices' : '#/invoice/new');
     route();
   }
 
   function showView(name) {
     view = name;
     $$('.view').forEach((v) => { v.hidden = v.id !== 'view-' + name; });
-    $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === name));
-    document.body.classList.toggle('has-invoice', name === 'editor' || name === 'preview');
+    $$('.nav-link').forEach((a) => a.classList.toggle('active', name === 'settings' ? a.dataset.nav === 'settings' : a.dataset.nav === section));
+    $$('.new-label').forEach((el) => { el.textContent = 'New ' + KIND[section].name; });
+    document.body.classList.toggle('has-doc', name === 'editor' || name === 'preview');
     window.scrollTo(0, 0);
   }
 
-  const invoiceUrl = (inv) => '#/invoice/' + (isDraft && inv === current ? 'new' : inv.id);
+  const editUrl = (rec) => `#/${rec.type}/${isDraft && rec === current ? 'new' : rec.id}`;
 
   /* ================= editor ================= */
 
@@ -217,11 +259,18 @@
 
   function showEditor() {
     showView('editor');
+    const k = KIND[current.type];
+    $$('[data-for]', viewEditor).forEach((el) => { el.hidden = el.dataset.for !== current.type; });
     $$('[data-field]', viewEditor).forEach((el) => { el.value = current[el.dataset.field] || ''; });
     $('#setup-banner').hidden = !!db.settings.company.name.trim();
-    updateCustomers();
+    $('#ed-kind').textContent = k.title;
+    $('#back-link').setAttribute('href', '#/' + k.route);
+    $('#back-label').textContent = k.all;
+    $('#terms-title').textContent = current.type === 'po' ? 'Terms & conditions' : 'Shipping & payment terms';
+    updateParties();
     renderItems();
     termsEditor.render();
+    if (current.type === 'po') poBankEditor.render();
     updateEditorHead();
     checkNumber();
     syncPrintHost();
@@ -231,10 +280,10 @@
     current.updatedAt = Date.now();
     if (isDraft) {
       isDraft = false;
-      db.invoices.push(current);
-      history.replaceState(null, '', '#/invoice/' + current.id);
+      db.records.push(current);
+      history.replaceState(null, '', `#/${current.type}/${current.id}`);
     }
-    markInvoice(current.id);
+    markRecord(current.id);
     updateEditorHead();
     syncPrintHostSoon();
   }
@@ -242,32 +291,69 @@
   function updateEditorHead() {
     const t = totals(current.items);
     const sym = db.settings.doc.currencySymbol;
-    $('#ed-number').textContent = current.number || 'Untitled invoice';
-    $('#ed-meta').textContent = [current.buyerName.trim(), shortDate(current.date), `${sym} ${fmtMoney(t.amount)}`]
+    $('#ed-number').textContent = current.number || 'Untitled ' + KIND[current.type].name;
+    $('#ed-meta').textContent = [partyName(current).trim(), shortDate(current.date), `${sym} ${fmtMoney(t.amount)}`]
       .filter(Boolean).join('  ·  ') + (isDraft ? '  ·  not saved until you type' : '');
   }
 
   function checkNumber() {
     const n = current.number.trim().toLowerCase();
-    const clash = !!n && db.invoices.some((i) => i !== current && i.number.trim().toLowerCase() === n);
-    $('#number-warn').hidden = !clash;
+    const clash = !!n && ofType(current.type).some((r) => r !== current && r.number.trim().toLowerCase() === n);
+    $$('.number-warn').forEach((el) => { el.hidden = !clash; });
   }
 
-  function updateCustomers() {
-    customers = new Map();
-    db.invoices.slice().sort((a, b) => a.updatedAt - b.updatedAt).forEach((i) => {
-      const name = i.buyerName.trim();
-      if (name) customers.set(name.toUpperCase(), i);
+  /* ----- remembered buyers, suppliers and ship-to parties ----- */
+
+  function updateParties() {
+    parties = new Map();
+    const put = (name, info) => {
+      const key = str(name).trim().toUpperCase();
+      if (!key) return;
+      const prev = parties.get(key) || {};
+      parties.set(key, {
+        name: str(name).trim(),
+        address: info.address || prev.address || '',
+        contact: info.contact || prev.contact || '',
+        bank: info.bank && info.bank.some((b) => b.value.trim()) ? info.bank : prev.bank,
+      });
+    };
+    db.records.slice().sort((a, b) => a.updatedAt - b.updatedAt).forEach((r) => {
+      if (r === current) return;
+      if (r.type === 'po') {
+        put(r.supplierName, { address: r.supplierAddress, contact: r.supplierContact, bank: r.bank });
+        put(r.shipToName, { address: r.shipToAddress, contact: r.shipToContact });
+      } else {
+        put(r.buyerName, { address: r.buyerAddress });
+      }
     });
-    $('#customers').innerHTML = Array.from(customers.values()).map((i) => `<option value="${esc(i.buyerName.trim())}"></option>`).join('');
+    const c = db.settings.company;
+    if (c.name.trim() && !parties.has(c.name.trim().toUpperCase())) {
+      put(c.name, { address: c.address, contact: companyContact(c) });
+    }
+    $('#parties').innerHTML = Array.from(parties.values()).map((p) => `<option value="${esc(p.name)}"></option>`).join('');
   }
 
-  function maybeFillAddress() {
-    if (current.buyerAddress.trim()) return;
-    const match = customers.get(current.buyerName.trim().toUpperCase());
-    if (match && match !== current && match.buyerAddress) {
-      current.buyerAddress = match.buyerAddress;
-      $('[data-field="buyerAddress"]').value = match.buyerAddress;
+  const AUTOFILL = {
+    buyerName: { address: 'buyerAddress' },
+    supplierName: { address: 'supplierAddress', contact: 'supplierContact', bank: true },
+    shipToName: { address: 'shipToAddress', contact: 'shipToContact' },
+  };
+
+  /** Typing a name used before fills in the empty address, contact and (for suppliers) bank details. */
+  function autofill(field) {
+    const spec = AUTOFILL[field];
+    const match = spec && parties.get(current[field].trim().toUpperCase());
+    if (!match) return;
+    ['address', 'contact'].forEach((k) => {
+      const f = spec[k];
+      if (f && !current[f].trim() && match[k]) {
+        current[f] = match[k];
+        $(`#view-editor [data-for="${current.type}"] [data-field="${f}"]`).value = match[k];
+      }
+    });
+    if (spec.bank && match.bank && !current.bank.some((b) => b.value.trim())) {
+      current.bank = clone(match.bank);
+      poBankEditor.render();
     }
   }
 
@@ -277,7 +363,7 @@
       const f = el.dataset.field;
       current[f] = el.value;
       if (f === 'number') checkNumber();
-      if (f === 'buyerName') maybeFillAddress();
+      if (AUTOFILL[f]) autofill(f);
       touch();
     } else if (el.dataset.col) {
       const i = +el.closest('tr').dataset.index;
@@ -288,7 +374,7 @@
     }
   });
 
-  // Tidy pasted/typed numbers when leaving a price or qty cell: "$ 1,775.00" -> "1775"
+  // Tidy typed/pasted numbers when leaving a price or qty cell: "$ 1,775.00" -> "1775"
   itemsBody.addEventListener('focusout', (e) => {
     const el = e.target;
     if (el.dataset.col !== 'price' && el.dataset.col !== 'qty') return;
@@ -405,7 +491,7 @@
     toast(rows.length === 1 ? 'Pasted 1 row' : `Pasted ${rows.length} rows`);
   });
 
-  /* ----- label/value list editor (terms, bank) ----- */
+  /* ----- label/value list editor (terms, bank details) ----- */
 
   function kvEditor(container, getList, onChange) {
     function render() {
@@ -444,17 +530,21 @@
   }
 
   const termsEditor = kvEditor($('#terms-list'), () => current.terms, touch);
+  const poBankEditor = kvEditor($('#po-bank-list'), () => current.bank, touch);
   const bankEditor = kvEditor($('#bank-list'), () => db.settings.bank, settingsChanged);
   const defaultTermsEditor = kvEditor($('#default-terms'), () => db.settings.defaults.terms, settingsChanged);
+  const poDefaultTermsEditor = kvEditor($('#po-default-terms'), () => db.settings.po.terms, settingsChanged);
 
   /* ================= preview & print ================= */
 
+  const renderDoc = (rec) => (rec.type === 'po' ? IA.renderPoDoc(rec, db.settings) : IA.renderInvoiceDoc(rec, db.settings));
+
   function showPreview() {
     showView('preview');
-    $('#preview-back').setAttribute('href', invoiceUrl(current));
-    $('#preview-title').textContent = [current.number, current.buyerName.trim()].filter(Boolean).join(' · ');
+    $('#preview-back').setAttribute('href', editUrl(current));
+    $('#preview-title').textContent = [KIND[current.type].title, current.number, partyName(current).trim()].filter(Boolean).join(' · ');
     const paper = $('#preview-paper');
-    paper.innerHTML = IA.renderInvoiceDoc(current, db.settings);
+    paper.innerHTML = renderDoc(current);
     $$('img', paper).forEach((img) => img.addEventListener('load', fitPreview));
     fitPreview();
     syncPrintHost();
@@ -474,16 +564,16 @@
   }
   window.addEventListener('resize', fitPreview);
 
-  // The print copy is kept ready so Ctrl+P works too, with the stamp already loaded.
+  // The print copy is kept ready so Ctrl+P works too, with images already loaded.
   function syncPrintHost() {
     if (!current || (view !== 'editor' && view !== 'preview')) return;
-    $('#print-host').innerHTML = `<div class="paper">${IA.renderInvoiceDoc(current, db.settings)}</div>`;
+    $('#print-host').innerHTML = `<div class="paper">${renderDoc(current)}</div>`;
   }
   const syncPrintHostSoon = debounce(syncPrintHost, 250);
 
-  const pdfName = (inv) => ['Proforma Invoice', inv.number, inv.buyerName.trim()].filter(Boolean).join(' - ');
+  const pdfName = (rec) => [KIND[rec.type].pdf, rec.number, partyName(rec).trim()].filter(Boolean).join(' - ');
 
-  async function printInvoice() {
+  async function printDoc() {
     syncPrintHost();
     const imgs = $$('#print-host img');
     await Promise.all(imgs.map((img) => (img.decode ? img.decode().catch(() => {}) : Promise.resolve())));
@@ -491,14 +581,14 @@
   }
 
   window.addEventListener('beforeprint', () => {
-    if (document.body.classList.contains('has-invoice') && current) {
+    if (document.body.classList.contains('has-doc') && current) {
       syncPrintHostSoon.flush();
       document.title = pdfName(current);
     }
   });
   window.addEventListener('afterprint', () => { document.title = BASE_TITLE; });
 
-  /* ================= list ================= */
+  /* ================= lists ================= */
 
   function showList() {
     showView('list');
@@ -506,76 +596,95 @@
   }
 
   function renderList() {
+    const k = KIND[section];
     const q = $('#list-search').value.trim().toLowerCase();
     const sym = db.settings.doc.currencySymbol;
-    const all = db.invoices.slice().sort((a, b) =>
+    const all = ofType(section).sort((a, b) =>
       b.date.localeCompare(a.date) || b.number.localeCompare(a.number, undefined, { numeric: true }));
-    const shown = all.filter((inv) => !q || [inv.number, inv.buyerName, inv.description, inv.buyerAddress]
-      .concat(inv.items.map((it) => [it.make, it.model, it.chassis, it.engine].join(' ')))
+    const shown = all.filter((r) => !q || [r.number, r.buyerName, r.supplierName, r.shipToName, r.piRef, r.description, r.buyerAddress, r.supplierAddress]
+      .concat(r.items.map((it) => [it.make, it.model, it.chassis, it.engine].join(' ')))
       .join(' ').toLowerCase().includes(q));
 
+    $('#list-title').textContent = k.list;
+    $('#list-col-no').textContent = k.no;
+    $('#list-col-party').textContent = k.party;
+    $('#list-empty-title').textContent = `No ${k.list.toLowerCase()} yet`;
     $('#list-empty').hidden = all.length > 0;
     $('#list-card').hidden = all.length === 0;
     $('#list-note').hidden = all.length === 0;
-    const grand = all.reduce((s, inv) => s + totals(inv.items).amount, 0);
+    const grand = all.reduce((s, r) => s + totals(r.items).amount, 0);
     $('#list-summary').textContent = all.length
-      ? `${all.length} invoice${all.length === 1 ? '' : 's'} · ${sym} ${fmtMoney(grand)} in total`
+      ? `${all.length} ${all.length === 1 ? k.name : k.list.toLowerCase()} · ${sym} ${fmtMoney(grand)} in total`
       : '';
 
     $('#list-body').innerHTML = shown.length
-      ? shown.map((inv) => {
-          const t = totals(inv.items);
-          const place = lines(inv.buyerAddress).slice(-1)[0] || '';
-          return `<tr data-id="${esc(inv.id)}">
-            <td><a class="inv-link" href="#/invoice/${esc(inv.id)}">${esc(inv.number || 'Untitled')}</a></td>
-            <td class="nowrap">${esc(shortDate(inv.date))}</td>
-            <td><div class="cell-main">${esc(inv.buyerName || '—')}</div>${place ? `<div class="cell-sub">${esc(place)}</div>` : ''}</td>
+      ? shown.map((r) => {
+          const t = totals(r.items);
+          const place = lines(r.type === 'po' ? r.supplierAddress : r.buyerAddress).slice(-1)[0] || '';
+          return `<tr data-id="${esc(r.id)}">
+            <td><a class="inv-link" href="#/${r.type}/${esc(r.id)}">${esc(r.number || 'Untitled')}</a></td>
+            <td class="nowrap">${esc(shortDate(r.date))}</td>
+            <td><div class="cell-main">${esc(partyName(r) || '—')}</div>${place ? `<div class="cell-sub">${esc(place)}</div>` : ''}</td>
             <td class="r">${esc(fmtQty(t.qty))}</td>
             <td class="r nowrap strong">${esc(sym)} ${fmtMoney(t.amount)}</td>
             <td class="r nowrap">
-              <a class="icon-btn" href="#/preview/${esc(inv.id)}" title="Preview and print" aria-label="Preview ${esc(inv.number)}">${ICON.print}</a>
-              <button type="button" class="icon-btn" data-list-act="dup" title="Duplicate" aria-label="Duplicate ${esc(inv.number)}">${ICON.copy}</button>
-              <button type="button" class="icon-btn danger" data-list-act="del" title="Delete" aria-label="Delete ${esc(inv.number)}">${ICON.trash}</button>
+              <a class="icon-btn" href="#/preview/${esc(r.id)}" title="Preview and print" aria-label="Preview ${esc(r.number)}">${ICON.print}</a>
+              <button type="button" class="icon-btn" data-list-act="dup" title="Duplicate" aria-label="Duplicate ${esc(r.number)}">${ICON.copy}</button>
+              <button type="button" class="icon-btn danger" data-list-act="del" title="Delete" aria-label="Delete ${esc(r.number)}">${ICON.trash}</button>
             </td>
           </tr>`;
         }).join('')
-      : `<tr><td colspan="6" class="no-results">No invoices match “${esc(q)}”.</td></tr>`;
+      : `<tr><td colspan="6" class="no-results">Nothing matches “${esc(q)}”.</td></tr>`;
   }
 
   $('#list-search').addEventListener('input', renderList);
   $('#list-body').addEventListener('click', (e) => {
     const tr = e.target.closest('tr[data-id]');
     if (!tr) return;
-    const inv = db.invoices.find((i) => i.id === tr.dataset.id);
+    const rec = db.records.find((r) => r.id === tr.dataset.id);
     const b = e.target.closest('[data-list-act]');
     if (b) {
-      if (b.dataset.listAct === 'dup') duplicate(inv);
-      else removeInvoice(inv);
+      if (b.dataset.listAct === 'dup') duplicate(rec);
+      else removeRecord(rec);
     } else if (!e.target.closest('a, button')) {
-      go('invoice/' + inv.id);
+      go(`${rec.type}/${rec.id}`);
     }
   });
 
-  function duplicate(inv) {
-    const copy = normalizeInvoice(JSON.parse(JSON.stringify(inv)));
-    Object.assign(copy, { id: uid(), number: nextNumber(), date: todayISO(), createdAt: Date.now(), updatedAt: Date.now() });
-    db.invoices.push(copy);
-    markInvoice(copy.id);
-    current = copy;
+  function openNew(rec, message) {
+    db.records.push(rec);
+    markRecord(rec.id);
+    current = rec;
     isDraft = false;
-    go('invoice/' + copy.id);
-    toast(`Copied to ${copy.number}. Check the date and items.`);
+    go(`${rec.type}/${rec.id}`);
+    toast(message);
   }
 
-  async function removeInvoice(inv) {
-    const ok = await confirmDialog(`Delete invoice ${inv.number || ''}?`.replace(' ?', '?'), 'This cannot be undone.', 'Delete');
+  function duplicate(rec) {
+    const date = todayISO();
+    const copy = normalizeRecord(Object.assign(clone(rec), {
+      id: uid(), number: nextNumber(rec.type, date), date, createdAt: Date.now(), updatedAt: Date.now(),
+    }));
+    openNew(copy, `Copied to ${copy.number}. Check the date and items.`);
+  }
+
+  function makePoFromInvoice(inv) {
+    const po = newRecord('po');
+    po.items = clone(inv.items);
+    const n = totals(po.items).count;
+    openNew(po, `Purchase order ${po.number} created with ${n} item${n === 1 ? '' : 's'} from ${inv.number || 'the invoice'}. Add the supplier and check the prices.`);
+  }
+
+  async function removeRecord(rec) {
+    const ok = await confirmDialog(`Delete ${KIND[rec.type].name} ${rec.number || ''}`.trim() + '?', 'This cannot be undone.', 'Delete');
     if (!ok) return;
-    const wasDraft = isDraft && inv === current;
-    db.invoices = db.invoices.filter((i) => i !== inv);
-    if (!wasDraft) markRemoved(inv.id);
-    if (current === inv) { current = null; isDraft = false; }
-    go('invoices');
-    if (!wasDraft) toast('Invoice deleted');
+    const wasDraft = isDraft && rec === current;
+    db.records = db.records.filter((r) => r !== rec);
+    if (!wasDraft) markRemoved(rec.id);
+    if (current === rec) { current = null; isDraft = false; }
+    section = rec.type;
+    go(KIND[rec.type].route);
+    if (!wasDraft) toast(`${KIND[rec.type].title} deleted`);
   }
 
   /* ================= settings ================= */
@@ -594,14 +703,20 @@
     $$('[data-setting]', viewSettings).forEach((el) => { el.value = str(getPath(db.settings, el.dataset.setting)); });
     bankEditor.render();
     defaultTermsEditor.render();
-    renderSignature();
-    $('#next-number').textContent = nextNumber();
+    poDefaultTermsEditor.render();
+    renderImages();
+    updateNextNumbers();
+  }
+
+  function updateNextNumbers() {
+    $('#next-invoice').textContent = nextNumber('invoice');
+    $('#next-po').textContent = nextNumber('po');
   }
 
   function settingsChanged() {
     markSettings();
     updateBrand();
-    if (view === 'settings') $('#next-number').textContent = nextNumber();
+    if (view === 'settings') updateNextNumbers();
   }
 
   viewSettings.addEventListener('input', (e) => {
@@ -612,29 +727,39 @@
     settingsChanged();
   });
 
-  function renderSignature() {
-    const img = db.settings.signature.image;
-    $('#sig-preview').innerHTML = img
-      ? `<img src="${esc(img)}" alt="Current stamp and signature">`
+  function renderImages() {
+    const sig = db.settings.signature.image;
+    $('#sig-preview').innerHTML = sig
+      ? `<img src="${esc(sig)}" alt="Current stamp and signature">`
       : '<span class="muted">No image yet. Upload a scan or photo of your stamp and signature.</span>';
-    $('[data-act="sig-remove"]').hidden = !img;
+    $('[data-act="sig-remove"]').hidden = !sig;
+    const logo = db.settings.company.logo;
+    $('#logo-preview').innerHTML = logo
+      ? `<img src="${esc(logo)}" alt="Current logo">`
+      : '<span class="muted">No logo: the company name is printed instead.</span>';
+    $('[data-act="logo-remove"]').hidden = !logo;
   }
 
-  $('#sig-file').addEventListener('change', async (e) => {
-    const file = e.target.files[0];
-    e.target.value = '';
+  async function handleUpload(input, apply, clean, maxWidth, done) {
+    const file = input.files[0];
+    input.value = '';
     if (!file) return;
     try {
-      db.settings.signature.image = await prepareImage(file, $('#sig-clean').checked);
+      apply(await prepareImage(file, clean, maxWidth));
       settingsChanged();
-      renderSignature();
-      toast('Signature image updated');
+      renderImages();
+      toast(done);
     } catch (err) {
       toast('Could not read that image. Try a PNG or JPG file.', 'error');
     }
-  });
+  }
 
-  function prepareImage(file, clean) {
+  $('#sig-file').addEventListener('change', (e) =>
+    handleUpload(e.target, (url) => { db.settings.signature.image = url; }, $('#sig-clean').checked, 700, 'Signature image updated'));
+  $('#logo-file').addEventListener('change', (e) =>
+    handleUpload(e.target, (url) => { db.settings.company.logo = url; }, false, 600, 'Logo updated'));
+
+  function prepareImage(file, clean, maxWidth) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = reject;
@@ -642,7 +767,7 @@
         const img = new Image();
         img.onerror = reject;
         img.onload = () => {
-          const scale = Math.min(1, 700 / img.naturalWidth);
+          const scale = Math.min(1, maxWidth / img.naturalWidth);
           const w = Math.max(1, Math.round(img.naturalWidth * scale));
           const h = Math.max(1, Math.round(img.naturalHeight * scale));
           const canvas = document.createElement('canvas');
@@ -717,7 +842,7 @@
 
   function exportBackup() {
     scheduleFlush.flush();
-    const data = { app: 'invoice-maker', version: 1, exportedAt: new Date().toISOString(), settings: db.settings, invoices: db.invoices };
+    const data = { app: 'invoice-maker', version: 2, exportedAt: new Date().toISOString(), settings: db.settings, invoices: db.records };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -733,35 +858,35 @@
     let data;
     try { data = JSON.parse(await file.text()); } catch (e) { data = null; }
     if (!data || typeof data !== 'object' || (!data.settings && !Array.isArray(data.invoices))) {
-      toast('That file is not an invoice backup.', 'error');
+      toast('That file is not a backup from this app.', 'error');
       return;
     }
     const list = Array.isArray(data.invoices) ? data.invoices : [];
     const parts = [];
     if (data.settings) parts.push('your company settings (replacing the current ones)');
-    if (list.length) parts.push(`${list.length} invoice${list.length === 1 ? '' : 's'} (an invoice already here is overwritten by its copy in the file; others are kept)`);
+    if (list.length) parts.push(`${list.length} document${list.length === 1 ? '' : 's'} (a document already here is overwritten by its copy in the file; others are kept)`);
     const ok = await confirmDialog('Import this backup?', `This brings in ${parts.join(' and ')}.`, 'Import', false);
     if (!ok) return;
     if (data.settings) { db.settings = normalizeSettings(data.settings); pending.settings = true; }
-    list.map(normalizeInvoice).forEach((inv) => {
-      db.invoices = db.invoices.filter((i) => i.id !== inv.id);
-      db.invoices.push(inv);
-      pending.ids.add(inv.id);
+    list.map(normalizeRecord).forEach((rec) => {
+      db.records = db.records.filter((r) => r.id !== rec.id);
+      db.records.push(rec);
+      pending.ids.add(rec.id);
     });
     if (isDraft) { current = null; isDraft = false; }
     flush();
     updateBrand();
-    toast(list.length ? `Imported ${list.length} invoice${list.length === 1 ? '' : 's'}` : 'Settings imported');
+    toast(list.length ? `Imported ${list.length} document${list.length === 1 ? '' : 's'}` : 'Settings imported');
     if (view === 'settings') showSettings();
-    else go('invoices');
+    else go(KIND[section].route);
   }
 
   async function eraseAll() {
-    const ok = await confirmDialog('Erase all data in this browser?', 'Every invoice and all settings will be removed. Export a backup first if you might need them.', 'Erase everything');
+    const ok = await confirmDialog('Erase all data in this browser?', 'Every invoice, purchase order and all settings will be removed. Export a backup first if you might need them.', 'Erase everything');
     if (!ok) return;
-    Object.keys(localStorage).forEach((k) => { if (k === KEY_SETTINGS || k.indexOf(KEY_INV) === 0) localStorage.removeItem(k); });
+    Object.keys(localStorage).forEach((k) => { if (k === KEY_SETTINGS || k.indexOf(KEY_DOC) === 0) localStorage.removeItem(k); });
     pending.settings = false; pending.ids.clear(); pending.removed.clear();
-    db = { settings: normalizeSettings(null), invoices: [] };
+    db = { settings: normalizeSettings(null), records: [] };
     current = null;
     isDraft = false;
     updateBrand();
@@ -790,7 +915,7 @@
     t.textContent = msg;
     t.className = 'toast show' + (kind ? ' ' + kind : '');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { t.className = 'toast'; }, kind === 'error' ? 6000 : 2600);
+    toastTimer = setTimeout(() => { t.className = 'toast'; }, kind === 'error' ? 6000 : 3200);
   }
 
   function confirmDialog(title, body, okLabel, danger = true) {
@@ -807,11 +932,12 @@
   }
 
   const actions = {
-    new() { current = newInvoice(); isDraft = true; go('invoice/new'); },
+    new() { current = newRecord(section); isDraft = true; go(`${section}/new`); },
     duplicate() { if (current) duplicate(current); },
-    delete() { if (current) removeInvoice(current); },
+    delete() { if (current) removeRecord(current); },
+    'make-po'() { if (current && current.type === 'invoice') makePoFromInvoice(current); },
     preview() { go(isDraft ? 'preview/new' : 'preview/' + current.id); },
-    print() { if (current) printInvoice(); },
+    print() { if (current) printDoc(); },
     'add-row'() { addRow(); },
     'clear-empty'() {
       const before = current.items.length;
@@ -821,17 +947,20 @@
       if (current.items.length !== before) touch();
     },
     'add-term'() { termsEditor.add(); },
+    'add-po-bank'() { poBankEditor.add(); },
     async 'reset-terms'() {
-      const ok = await confirmDialog('Reset the terms?', 'The terms on this invoice are replaced with the defaults from Settings.', 'Reset', false);
+      const ok = await confirmDialog('Reset the terms?', `The terms on this ${KIND[current.type].name} are replaced with the defaults from Settings.`, 'Reset', false);
       if (!ok) return;
-      const fill = (v) => str(v).replace(/\{MONTH\}/gi, monthYear(current.date));
-      current.terms = db.settings.defaults.terms.map((t) => ({ label: t.label, value: fill(t.value) }));
+      const src = current.type === 'po' ? db.settings.po.terms : db.settings.defaults.terms;
+      current.terms = src.map((t) => ({ label: t.label, value: fillTokens(t.value, current.date) }));
       termsEditor.render();
       touch();
     },
     'add-bank'() { bankEditor.add(); },
     'add-default-term'() { defaultTermsEditor.add(); },
-    'sig-remove'() { db.settings.signature.image = ''; settingsChanged(); renderSignature(); },
+    'add-po-default-term'() { poDefaultTermsEditor.add(); },
+    'sig-remove'() { db.settings.signature.image = ''; settingsChanged(); renderImages(); },
+    'logo-remove'() { db.settings.company.logo = ''; settingsChanged(); renderImages(); },
     export: exportBackup,
     erase: eraseAll,
   };
